@@ -39,7 +39,7 @@ import tsConfigPaths from 'vite-tsconfig-paths'
 export default defineConfig({
   vite: { plugins: [tsConfigPaths()] },
   server: {
-    preset: 'node-server', // or: 'vercel', 'netlify', 'bun', 'cloudflare-pages'
+    preset: 'node-server', // or: 'vercel', 'netlify', 'bun' (for Cloudflare Workers, use @cloudflare/vite-plugin; legacy Nitro: 'cloudflare-pages')
   },
 })
 ```
@@ -191,13 +191,30 @@ function PostDetail() {
 
 ## Deployment Targets
 
-Configure `server.preset` in `app.config.ts` to match the hosting platform:
+### Cloudflare Workers
+
+For Cloudflare deployments, modern TanStack Start (`@tanstack/react-start`) deploys directly to [Cloudflare Workers](https://developers.cloudflare.com/workers/framework-guides/web-apps/tanstack-start/) via `@cloudflare/vite-plugin` instead of a Nitro preset. Run `cf init .` using the [`cf` CLI](https://developers.cloudflare.com/cf/) to auto-detect TanStack Start, generate [`cloudflare.config.ts`](https://developers.cloudflare.com/cf/projects/cloudflare-config/), and wire `cloudflare({ viteEnvironment: { name: 'ssr' } })` alongside `tanstackStart()` in `vite.config.ts` (remove any `nitro()` plugin first):
+
+```bash
+# Auto-configure TanStack Start for Cloudflare Workers
+cf init .
+
+# Develop locally and deploy
+cf dev
+cf deploy
+```
+
+You can also connect your repository to [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/) for automatic CI/CD. Inside server functions, access Workers bindings with `import { env } from 'cloudflare:workers'`.
+
+### Nitro `server.preset` Targets
+
+For Node, other hosts, or legacy `app.config.ts` projects using Nitro, configure `server.preset` in `app.config.ts`:
 
 - `node-server` — default, runs anywhere Node.js runs.
 - `vercel` — Vercel serverless/edge functions.
 - `netlify` — Netlify Functions.
 - `bun` — Bun runtime.
-- `cloudflare-pages` — Cloudflare Pages + Workers (watch for Node API compatibility gaps in server functions).
+- `cloudflare-pages` — Cloudflare Pages + Workers for legacy Nitro `app.config.ts` setups (watch for Node API compatibility gaps in server functions).
 
 ## Common Mistakes
 

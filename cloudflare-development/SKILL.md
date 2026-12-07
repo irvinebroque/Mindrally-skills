@@ -1,6 +1,6 @@
 ---
 name: cloudflare-development
-description: Cloudflare Workers, Pages, KV, D1, R2, and Durable Objects development best practices for edge computing applications.
+description: Cloudflare Workers, Static Assets, KV, D1, R2, Durable Objects, and Pages development best practices using the cf CLI. Use when building, configuring, testing, or deploying Cloudflare edge applications.
 metadata:
   maintainer: Mindrally
   source: https://github.com/Mindrally/skills
@@ -10,17 +10,38 @@ metadata:
 
 ## Overview
 
-This skill provides comprehensive guidelines for developing applications on Cloudflare's edge platform, including Workers, Pages, KV storage, D1 databases, R2 object storage, and Durable Objects.
+This skill provides guidelines for developing applications on Cloudflare's edge platform, starting with Cloudflare Workers (APIs, static sites, and full-stack apps) using the [`cf` CLI](https://developers.cloudflare.com/cf/) and [`cloudflare.config.ts`](https://developers.cloudflare.com/cf/projects/cloudflare-config/), alongside KV storage, D1 databases, R2 object storage, Durable Objects, and Cloudflare Pages.
 
 ## Core Principles
 
-- Write lightweight, fast code optimized for edge execution
-- Minimize cold start times and execution duration
-- Use appropriate storage solutions for each use case
+- Default to **Cloudflare Workers** (with [Workers Static Assets](https://developers.cloudflare.com/workers/static-assets/) and `@cloudflare/vite-plugin`) for new APIs, static sites, SPAs, and full-stack applications
+- Use the [`cf` CLI](https://developers.cloudflare.com/cf/) and automatic configuration (`cf init` / `cf init .`) for new and unconfigured projects; keep Wrangler for existing projects that already have `wrangler.jsonc` or `wrangler.toml` until migrated with `cf migrate`
+- Write lightweight, fast code optimized for edge execution and minimal cold start times
+- Use appropriate storage solutions for each use case (KV, D1, R2, Durable Objects)
 - Follow security best practices for edge computing
-- Leverage Cloudflare's global network for performance
 
 ## Cloudflare Workers Guidelines
+
+### Getting Started with the cf CLI
+
+Install `cf` globally (`npm install --global cf`, Node.js 22.18+) or run it with `npx cf`. Start with automatic configuration instead of writing config files by hand:
+
+```bash
+# Scaffold a new Worker with cloudflare.config.ts, @cloudflare/vite-plugin, and tests
+cf init my-worker
+
+# Auto-configure an existing framework or static project (generates cloudflare.config.ts)
+cf init .
+
+# Develop locally and deploy
+cf dev
+cf deploy
+```
+
+- **Static site builders and prebuilt output**: Build first (for example, `npm run build`), then run `cf init .` and `cf deploy`, or deploy a built static directory directly with `cf deploy ./dist` (or `./public`, `./site`).
+- **Git-connected CI/CD**: Connect your repository to [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/), which also auto-configures repositories without a config file.
+- **Next.js on Workers**: Use [vinext](https://vinext.dev/) ([Next.js on Cloudflare Workers](https://developers.cloudflare.com/workers/framework-guides/web-apps/nextjs/)) — run `cf init .` (Next.js 16+), or `npx vinext init` and `npx @vinext/cloudflare deploy` (or `cf deploy ./out` for static exports).
+- **Command discovery**: Use `cf cli search "<describe task>"` and `cf schema <command>` instead of guessing API flags.
 
 ### Basic Worker Structure
 ```typescript
@@ -44,65 +65,66 @@ export default {
 ```
 
 ### Environment Types
+`@cloudflare/vite-plugin` (during `cf dev` / `cf build`) and `cf workers types` generate `.cloudflare/types/index.d.ts` automatically from `cloudflare.config.ts`, providing a typed global `Env`:
+
 ```typescript
+// Generated in .cloudflare/types/index.d.ts from cloudflare.config.ts bindings
 interface Env {
-  // KV Namespaces
   MY_KV: KVNamespace;
-
-  // D1 Databases
   MY_DB: D1Database;
-
-  // R2 Buckets
   MY_BUCKET: R2Bucket;
-
-  // Durable Objects
   MY_DURABLE_OBJECT: DurableObjectNamespace;
-
-  // Environment Variables
   API_KEY: string;
 }
 ```
 
 ### Best Practices
-- Use TypeScript for type safety
+- Use TypeScript for type safety and include `".cloudflare/types"` in `tsconfig.json`
 - Handle errors at the edge appropriately
 - Implement proper request validation
 - Use `ctx.waitUntil()` for background tasks
 - Minimize external API calls when possible
 
-## Wrangler Configuration
+## Project Configuration (cloudflare.config.ts)
 
-### wrangler.toml Structure
-```toml
-name = "my-worker"
-main = "src/index.ts"
-compatibility_date = "2024-01-01"
+`cf init` and `cf init .` generate `cloudflare.config.ts` automatically. Set `"type": "module"` in `package.json` and install `cf` as a `devDependency` when importing from `cf/config`. Add `.cloudflare/` to `.gitignore`.
 
-[vars]
-ENVIRONMENT = "production"
+### Customizing Bindings, Exports, and Static Assets
+```typescript
+import { bindings, defineConfig, exports } from 'cf/config';
+import * as entrypoint from './src/index.ts' with { type: 'cf-worker' };
 
-[[kv_namespaces]]
-binding = "MY_KV"
-id = "abc123"
-
-[[d1_databases]]
-binding = "MY_DB"
-database_name = "my-database"
-database_id = "def456"
-
-[[r2_buckets]]
-binding = "MY_BUCKET"
-bucket_name = "my-bucket"
-
-[durable_objects]
-bindings = [
-  { name = "MY_DURABLE_OBJECT", class_name = "MyDurableObject" }
-]
-
-[[migrations]]
-tag = "v1"
-new_classes = ["MyDurableObject"]
+export default defineConfig({
+  worker: {
+    name: 'my-worker',
+    entrypoint,
+    compatibilityDate: '2026-11-27',
+    observability: { enabled: true },
+    assets: {
+      notFoundHandling: 'single-page-application', // or '404-page' for static sites
+      runWorkerFirst: ['/api/*'],
+    },
+    env: {
+      ENVIRONMENT: bindings.text('production'),
+      MY_KV: bindings.kv({ id: '<KV_NAMESPACE_ID>' }),
+      MY_DB: bindings.d1({ name: 'my-database', id: '<DATABASE_ID>' }),
+      MY_BUCKET: bindings.r2({ name: 'my-bucket' }),
+      MY_DURABLE_OBJECT: bindings.durableObject({
+        worker: 'my-worker',
+        exportName: 'MyDurableObject',
+      }),
+      API_KEY: bindings.secret(),
+    },
+    exports: {
+      MyDurableObject: exports.durableObject({ storage: 'sqlite' }),
+    },
+  },
+});
 ```
+
+- `cloudflare.config.ts` does not have an `assets.directory` field; static assets come from Vite's client build (`@cloudflare/vite-plugin`), `cf init .`, or positional `cf deploy ./dist`.
+- For multiple environments, pass a function to `defineConfig(({ mode }) => ({ ... }))` and select modes with `--mode <name>`.
+- For existing Wrangler projects (`wrangler.jsonc` / `wrangler.toml` without `cloudflare.config.ts`), continue using Wrangler or migrate first with `cf migrate --dry-run` and `cf migrate` ([migration guide](https://developers.cloudflare.com/cf/wrangler/migrate/)).
 
 ## KV Storage Guidelines
 
@@ -257,6 +279,8 @@ export class ChatRoom implements DurableObject {
 
 ## Cloudflare Pages Guidelines
 
+Use these patterns when maintaining an existing Cloudflare Pages project. For new static sites and full-stack applications, start with Cloudflare Workers and [Workers Static Assets](https://developers.cloudflare.com/workers/static-assets/) above.
+
 ### Project Structure
 ```
 my-pages-project/
@@ -385,35 +409,33 @@ export default {
 
 ### Local Development
 ```bash
-# Start local development server
-wrangler dev
+# Start local development server (open /cdn-cgi/local/explorer to inspect local bindings and logs)
+cf dev
 
-# Run with local persistence
-wrangler dev --persist
+# Pass server options such as a custom port
+cf dev --port 8788
 
-# Test with specific environment
-wrangler dev --env staging
+# Run with a specific mode (evaluates defineConfig(({ mode }) => ...))
+cf dev --mode staging
+
+# Regenerate TypeScript binding and runtime types in .cloudflare/types/index.d.ts
+cf workers types
+
+# Run supported resource commands against local state (.cloudflare/state/v3)
+cf d1 migrations apply <DATABASE_ID> --local
+cf kv keys list --namespace-id <NAMESPACE_ID> --local
 ```
 
 ### Unit Testing
+Test Workers in the Workers runtime with `@cloudflare/vitest-plugin` (scaffolded by `cf init`):
+
 ```typescript
-import { unstable_dev } from 'wrangler';
+import { SELF } from 'cloudflare:test';
+import { describe, expect, it } from 'vitest';
 
 describe('Worker', () => {
-  let worker: UnstableDevWorker;
-
-  beforeAll(async () => {
-    worker = await unstable_dev('src/index.ts', {
-      experimental: { disableExperimentalWarning: true },
-    });
-  });
-
-  afterAll(async () => {
-    await worker.stop();
-  });
-
-  test('returns 200 for valid request', async () => {
-    const response = await worker.fetch('/api/health');
+  it('returns 200 for valid request', async () => {
+    const response = await SELF.fetch('https://example.com/api/health');
     expect(response.status).toBe(200);
   });
 });
@@ -423,22 +445,33 @@ describe('Worker', () => {
 
 ### Production Deployment
 ```bash
-# Deploy to production
-wrangler deploy
+# Build, validate, and deploy
+cf deploy
 
-# Deploy to specific environment
-wrangler deploy --env production
+# Deploy a prebuilt static output directory directly
+cf deploy ./dist
 
-# Deploy with secrets
-wrangler secret put API_KEY
+# Deploy a named mode or a branch Preview
+cf deploy --mode staging
+cf previews deploy
+
+# Validate build output without credentials or uploading
+cf deploy --dry-run
+
+# Upload secrets with a deploy or update a single secret
+cf deploy --secrets-file .env.prod
+cf workers secrets update API_KEY --worker my-worker --type secret_text --text "$API_KEY"
 ```
 
 ### CI/CD Integration
+Connect your Git repository to [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/) for automatic builds and previews, or deploy from GitHub Actions with [`cf` in CI](https://developers.cloudflare.com/cf/ci/):
+
 ```yaml
 # .github/workflows/deploy.yml
 name: Deploy Worker
 
 on:
+  pull_request:
   push:
     branches: [main]
 
@@ -447,9 +480,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: cloudflare/wrangler-action@v3
+      - uses: actions/setup-node@v4
         with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx cf build
+      - run: npx cf deploy --prebuilt --mode production --dry-run
+      - if: github.event_name == 'push'
+        run: npx cf deploy --prebuilt --mode production
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 ```
 
 ## Common Pitfalls to Avoid
@@ -462,3 +504,5 @@ jobs:
 6. Not implementing proper rate limiting
 7. Hardcoding secrets in code
 8. Ignoring cold start optimization
+9. Running `cf init .` or `cf deploy` in an unmigrated Wrangler project (run `cf migrate` first, or keep using Wrangler)
+10. Running `cf init .` on a Vite config without a `plugins: []` array (add `plugins: []` in `vite.config.ts` so `cf` can inject `@cloudflare/vite-plugin`)
